@@ -7,6 +7,7 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.io.files.Path as KxPath
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -19,6 +20,7 @@ import one.wabbit.exec.ExecResult
 import one.wabbit.exec.ExecSpec
 import one.wabbit.exec.ExitPolicy
 import one.wabbit.exec.ShutdownPolicy
+import one.wabbit.exec.TextEncoding
 
 /**
  * Typed wrapper for `ruff check`.
@@ -33,6 +35,8 @@ import one.wabbit.exec.ShutdownPolicy
  * * CheckRequest.extraOptions: pass-through args for anything not modeled.
  */
 object Ruff {
+    private fun Config.textEncoding(): TextEncoding = TextEncoding.Named(charset.name())
+
 
     // ---------------- Model --------------------------------------------------------------------
     data class Config(
@@ -264,7 +268,7 @@ object Ruff {
     private fun probeSpec(config: Config): ExecSpec =
         ExecSpec(
             argv = listOf(config.executable, "--version"),
-            cwd = config.cwd,
+            cwd = config.cwd?.let { KxPath(it.toString()) },
             env = config.env,
             stdin = ExecSpec.Input.None,
             stdout =
@@ -290,7 +294,7 @@ object Ruff {
         )
 
     private fun mapProbeExecException(e: ExecException, config: Config): Probe {
-        val stderr = e.error.captures?.stderr?.text(config.charset, trimLineEndings = false)
+        val stderr = e.error.captures?.stderr?.text(config.textEncoding(), trimLineEndings = false)
         return when (e.error) {
             is ExecError.SpawnFailed ->
                 Probe(installed = false, error = e.error, stderr = stderr)
@@ -304,8 +308,8 @@ object Ruff {
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     ): Probe = try {
         val r = Exec.exec(probeSpec(config), ioDispatcher = ioDispatcher)
-        val ver = r.stdout?.text(config.charset)?.trim()?.ifBlank { null }
-        val err = r.stderr?.text(config.charset, trimLineEndings = false)
+        val ver = r.stdout?.text(config.textEncoding())?.trim()?.ifBlank { null }
+        val err = r.stderr?.text(config.textEncoding(), trimLineEndings = false)
         Probe(installed = true, version = ver, error = null, stderr = err)
     } catch (e: ExecException) {
         mapProbeExecException(e, config)
@@ -313,8 +317,8 @@ object Ruff {
 
     fun probeBlocking(config: Config = Config()): Probe = try {
         val r = Exec.execBlocking(probeSpec(config))
-        val ver = r.stdout?.text(config.charset)?.trim()?.ifBlank { null }
-        val err = r.stderr?.text(config.charset, trimLineEndings = false)
+        val ver = r.stdout?.text(config.textEncoding())?.trim()?.ifBlank { null }
+        val err = r.stderr?.text(config.textEncoding(), trimLineEndings = false)
         Probe(installed = true, version = ver, error = null, stderr = err)
     } catch (e: ExecException) {
         mapProbeExecException(e, config)
@@ -365,12 +369,12 @@ object Ruff {
         val stdin: ExecSpec.Input =
             when (val input = request.input) {
                 is Input.Paths -> ExecSpec.Input.None
-                is Input.Stdin -> ExecSpec.Input.Text(input.text, config.charset)
+                is Input.Stdin -> ExecSpec.Input.Text(input.text, config.textEncoding())
             }
 
         return ExecSpec(
             argv = argv,
-            cwd = config.cwd,
+            cwd = config.cwd?.let { KxPath(it.toString()) },
             env = config.env,
             stdin = stdin,
             stdout =
@@ -455,8 +459,8 @@ object Ruff {
     }
 
     private fun parseReportFromExecResult(r: ExecResult, config: Config): Report {
-        val stdout0 = r.stdout?.text(config.charset, trimLineEndings = false) ?: ""
-        val stderr = r.stderr?.text(config.charset, trimLineEndings = false)
+        val stdout0 = r.stdout?.text(config.textEncoding(), trimLineEndings = false) ?: ""
+        val stderr = r.stderr?.text(config.textEncoding(), trimLineEndings = false)
 
         // Ruff exit codes:
         // 0 = no violations
